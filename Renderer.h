@@ -9,6 +9,7 @@
 #include <glm/glm.hpp>
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -109,6 +110,28 @@ private:
     VkBuffer triangleIndexBuffer = VK_NULL_HANDLE;
     VkDeviceMemory triangleIndexBufferMemory = VK_NULL_HANDLE;
 
+    //ball geometry
+    std::vector<PointVertex> ballLocalVertices;
+    std::vector<PointVertex> ballWorldVertices;
+    std::vector<uint32_t> ballIndices;
+
+    VkBuffer ballVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory ballVertexBufferMemory = VK_NULL_HANDLE;
+
+    VkBuffer ballIndexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory ballIndexBufferMemory = VK_NULL_HANDLE;
+
+    // ball simulationn
+    glm::vec3 ballPosition{6.0f, 0.0f, 5.0f};
+    glm::vec3 ballVelocity{0.0f};
+    glm::vec3 ballAcceleration{0.0f};
+
+    float ballRadius = 0.30f;
+    int32_t ballTriangle = -1;
+
+    std::chrono::steady_clock::time_point previousFrameTime{};
+    bool ballSimulationInitialized = false;
+
     // Logger
     class Logger& mLogger;
     LineEnd endl;
@@ -135,6 +158,26 @@ private:
     void saveTriangulation(const std::string& filename);
     void createPointVertexBuffer();
     void createTriangleIndexBuffer();
+
+    //simulation surface
+    void createSimulationSurface(uint32_t gridWidth,uint32_t gridDepth,float surfaceSize);
+
+    //ball geometry and Vulkan buffers
+    void createBallMesh(uint32_t latitudeSegments,uint32_t longitudeSegments);
+
+    void createBallBuffers();
+    void updateBallVertexBuffer();
+
+    //newton law simulation
+    void initializeBallSimulation();
+    void updateBallSimulation(float deltaTime);
+
+    bool findTriangleAtPosition(float x,float z,uint32_t& triangleIndex,glm::vec3& barycentricCoordinates) const;
+
+    glm::vec3 calculateTriangleNormal(uint32_t triangleIndex) const;
+
+    float calculateSurfaceHeight(uint32_t triangleIndex,
+        const glm::vec3& barycentricCoordinates) const;
 
     void createBuffer(
         VkDeviceSize size,

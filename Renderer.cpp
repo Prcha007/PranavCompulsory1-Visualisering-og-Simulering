@@ -21,6 +21,7 @@
 #include "Logger.h"
 #include "MainWindow.h"
 #include "unordered_map"
+#include <cmath>
 
 #ifdef _WIN32			// Windows specific includes
 #define NOMINMAX		// Prevent Windows.h from defining min/max macros
@@ -81,11 +82,15 @@ void Renderer::initVulkan()
     createSurface();
     pickPhysicalDevice();
     createLogicalDevice();
-    loadPointCloud(PATH + "laz_text.txt");
-    constructRegularTriangulation(150, 150); //Convert the normalized point cloud into a regular grid of 150 x150
-    calculateTriangleNeighbours();// calculates neighbouring triangles and save the lecture-note format.
-    saveTriangulation(PATH + "triangulation.txt");
+
+    createSimulationSurface(31, 31, 20.0f);
+    calculateTriangleNeighbours();
+    saveTriangulation(PATH + "simulation_triangulation.txt");
+    createPointVertexBuffer();
     createTriangleIndexBuffer();
+    createBallMesh(12, 20);
+    createBallBuffers();
+    initializeBallSimulation();
 
     createPointVertexBuffer();
     createSwapChain();
@@ -170,6 +175,181 @@ void Renderer::loadPointCloud(const std::string& filename)
     }
 
     LOGP("Loaded %u terrain points", static_cast<unsigned int>(pointVertices.size()));
+}
+
+void Renderer::createSimulationSurface(
+    uint32_t gridWidth,
+    uint32_t gridDepth,
+    float surfaceSize)
+{
+    pointVertices.clear();
+    terrainTriangles.clear();
+    triangleIndices.clear();
+
+    if (gridWidth < 2 || gridDepth < 2)
+    {
+        throw std::runtime_error("Simulation surface requires at least a 2 x 2 grid.");
+    }
+
+    const float halfSize = surfaceSize * 0.5f;
+
+    //generates vertices for a smooth bowl shaped surface
+    for (uint32_t row = 0; row < gridDepth; ++row)
+    {
+        const float v =static_cast<float>(row) /static_cast<float>(gridDepth - 1);
+        const float z = -halfSize + v * surfaceSize;
+
+        for (uint32_t column = 0; column < gridWidth; ++column)
+        {
+            const float u =static_cast<float>(column) /static_cast<float>(gridWidth - 1);
+
+            const float x = -halfSize + u * surfaceSize;
+            const float y =0.035f * (x * x + z * z);
+
+            PointVertex vertex{};
+            vertex.position = glm::vec3(x, y, z);
+
+            //blue greenishh terrain colour
+            vertex.color = glm::vec3(0.10f + 0.20f * u,0.55f + 0.25f * v,0.90f);
+            pointVertices.push_back(vertex);
+        }
+    }
+
+    //converts every grid cell into two triangles
+    for (uint32_t row = 0; row < gridDepth - 1; ++row)
+    {
+        for (uint32_t column = 0;
+             column < gridWidth - 1;++column)
+        {
+            const uint32_t topLeft =
+                row * gridWidth + column;
+
+            const uint32_t topRight =
+                topLeft + 1;
+
+            const uint32_t bottomLeft =
+                (row + 1) * gridWidth + column;
+
+            const uint32_t bottomRight =
+                bottomLeft + 1;
+
+            TerrainTriangle firstTriangle{};
+            firstTriangle.vertices[0] = topLeft;
+            firstTriangle.vertices[1] = bottomLeft;
+            firstTriangle.vertices[2] = topRight;
+
+            terrainTriangles.push_back(firstTriangle);
+
+            triangleIndices.push_back(topLeft);
+            triangleIndices.push_back(bottomLeft);
+            triangleIndices.push_back(topRight);
+
+            TerrainTriangle secondTriangle{};
+            secondTriangle.vertices[0] = topRight;
+            secondTriangle.vertices[1] = bottomLeft;
+            secondTriangle.vertices[2] = bottomRight;
+
+            terrainTriangles.push_back(secondTriangle);
+
+            triangleIndices.push_back(topRight);
+            triangleIndices.push_back(bottomLeft);
+            triangleIndices.push_back(bottomRight);
+        }
+    }
+
+    mLogger << "Simulation surface created: "
+            << pointVertices.size()
+            << " vertices and "
+            << terrainTriangles.size()
+            << " triangles."<< endl;
+}
+
+void Renderer::createBallMesh(
+    uint32_t latitudeSegments,
+    uint32_t longitudeSegments)
+{
+    ballLocalVertices.clear();
+    ballWorldVertices.clear();
+    ballIndices.clear();
+
+    if (latitudeSegments < 3 || longitudeSegments < 3)
+    {
+        throw std::runtime_error("Ball requires at least 3 latitude and longitude segments.");
+    }
+
+    constexpr float pi = 3.14159265359f;
+
+    for (uint32_t latitude = 0;
+         latitude <= latitudeSegments;
+         ++latitude)
+    {
+        const float theta =
+            pi * static_cast<float>(latitude) /
+            static_cast<float>(latitudeSegments);
+
+        const float sinTheta = std::sin(theta);
+        const float cosTheta = std::cos(theta);
+
+        for (uint32_t longitude = 0;
+             longitude <= longitudeSegments;
+             ++longitude)
+        {
+            const float phi =2.0f * pi *
+                static_cast<float>(longitude) /
+                static_cast<float>(longitudeSegments);
+
+            const float sinPhi = std::sin(phi);
+            const float cosPhi = std::cos(phi);
+
+            PointVertex vertex{};
+
+            //these are local coordinates around the sphere centre
+            vertex.position = glm::vec3(
+                ballRadius * sinTheta * cosPhi,
+                ballRadius * cosTheta,
+                ballRadius * sinTheta * sinPhi);
+
+            //this is ball
+            vertex.color = glm::vec3(1.0f, 0.15f, 0.05f);
+
+            ballLocalVertices.push_back(vertex);
+        }
+    }
+
+    const uint32_t rowLength = longitudeSegments + 1;
+
+    for (uint32_t latitude = 0;
+         latitude < latitudeSegments;
+         ++latitude)
+    {
+        for (uint32_t longitude = 0;
+             longitude < longitudeSegments;
+             ++longitude)
+        {
+            const uint32_t first =latitude * rowLength + longitude;
+            const uint32_t second =first + rowLength;
+
+            //first triangle
+            ballIndices.push_back(first);
+            ballIndices.push_back(second);
+            ballIndices.push_back(first + 1);
+
+            //second triangle
+            ballIndices.push_back(first + 1);
+            ballIndices.push_back(second);
+            ballIndices.push_back(second + 1);
+        }
+    }
+
+    //initially make the world vertex collection the same size
+    ballWorldVertices = ballLocalVertices;
+
+    mLogger << "Ball created: "
+            << ballLocalVertices.size()
+            << " vertices and "
+            << ballIndices.size() / 3
+            << " triangles."
+            << endl;
 }
 
 void Renderer::constructRegularTriangulation(uint32_t gridWidth,uint32_t gridDepth)
@@ -538,6 +718,271 @@ void Renderer::createTriangleIndexBuffer()
         static_cast<unsigned int>(triangleIndices.size()));
 }
 
+void Renderer::createBallBuffers()
+{
+    if (ballLocalVertices.empty() || ballIndices.empty())
+    {
+        throw std::runtime_error("Cannot create ball buffers because ball geometry is empty.");
+    }
+
+    const VkDeviceSize vertexBufferSize =sizeof(PointVertex) * ballWorldVertices.size();
+
+    createBuffer(
+        vertexBufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        ballVertexBuffer,
+        ballVertexBufferMemory);
+
+    const VkDeviceSize indexBufferSize =
+        sizeof(uint32_t) * ballIndices.size();
+
+    createBuffer(
+        indexBufferSize,
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        ballIndexBuffer,
+        ballIndexBufferMemory);
+
+    void* indexData = nullptr;
+
+    if (vkMapMemory(device,ballIndexBufferMemory,0,indexBufferSize,0,&indexData) != VK_SUCCESS)
+    {
+        throw std::runtime_error("Failed to map ball index buffer memory.");
+    }
+
+    std::memcpy(indexData,ballIndices.data(),static_cast<std::size_t>(indexBufferSize));
+
+    vkUnmapMemory(device, ballIndexBufferMemory);
+    updateBallVertexBuffer();
+}
+
+void Renderer::updateBallVertexBuffer()
+{
+    if (ballVertexBufferMemory == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    ballWorldVertices = ballLocalVertices;
+
+    for (PointVertex& vertex : ballWorldVertices)
+    {
+        vertex.position += ballPosition;
+    }
+
+    const VkDeviceSize bufferSize =
+        sizeof(PointVertex) * ballWorldVertices.size();
+
+    void* vertexData = nullptr;
+
+    if (vkMapMemory(device,ballVertexBufferMemory,0,
+            bufferSize,0,&vertexData) != VK_SUCCESS)
+    {
+        throw std::runtime_error("Failed to map ball vertex buffer memory.");
+    }
+
+    std::memcpy(vertexData,ballWorldVertices.data(),static_cast<std::size_t>(bufferSize));
+
+    vkUnmapMemory(device, ballVertexBufferMemory);
+}
+
+void Renderer::initializeBallSimulation()
+{
+    //starts the ball on one elevated side of the bowl
+    ballPosition.x = 6.0f;
+    ballPosition.z = 5.0f;
+
+    //simulation surface uses y = 0.035 * (x² + z²)
+    const float surfaceHeight =0.035f *(ballPosition.x * ballPosition.x +ballPosition.z * ballPosition.z);
+
+    ballPosition.y = surfaceHeight + ballRadius;
+
+    ballVelocity = glm::vec3(0.0f);
+    ballAcceleration = glm::vec3(0.0f);
+
+    previousFrameTime = std::chrono::steady_clock::now();
+    ballSimulationInitialized = true;
+
+    updateBallVertexBuffer();
+    mLogger << "Ball simulation initialized."<< endl;
+}
+
+
+
+bool Renderer::findTriangleAtPosition(
+    float x,
+    float z,
+    uint32_t& triangleIndex,
+    glm::vec3& barycentricCoordinates) const
+{
+    const float epsilon = -0.0001f;
+
+    for (uint32_t i = 0;
+         i < static_cast<uint32_t>(terrainTriangles.size());
+         ++i)
+    {
+        const TerrainTriangle& triangle =terrainTriangles[i];
+        const glm::vec3& a =pointVertices[triangle.vertices[0]].position;
+        const glm::vec3& b =pointVertices[triangle.vertices[1]].position;
+        const glm::vec3& c =pointVertices[triangle.vertices[2]].position;
+
+        //barycentric coordinates are calculated in the XZ plane
+        const float denominator =(b.z - c.z) * (a.x - c.x) +(c.x - b.x) * (a.z - c.z);
+
+        if (std::abs(denominator) < 0.000001f)
+        {
+            continue;
+        }
+
+        const float weightA =
+            ((b.z - c.z) * (x - c.x) +
+             (c.x - b.x) * (z - c.z)) /
+            denominator;
+
+        const float weightB =
+            ((c.z - a.z) * (x - c.x) +
+             (a.x - c.x) * (z - c.z)) /
+            denominator;
+
+        const float weightC =
+            1.0f - weightA - weightB;
+
+        if (weightA >= epsilon &&
+            weightB >= epsilon &&
+            weightC >= epsilon)
+        {
+            triangleIndex = i;
+
+            barycentricCoordinates = glm::vec3(weightA,weightB, weightC);
+            return true;
+        }
+    }
+
+    return false;
+}
+
+glm::vec3 Renderer::calculateTriangleNormal(
+    uint32_t triangleIndex) const
+{
+    if (triangleIndex >= terrainTriangles.size())
+    {
+        return glm::vec3(0.0f, 1.0f, 0.0f);
+    }
+
+    const TerrainTriangle& triangle =terrainTriangles[triangleIndex];
+    const glm::vec3& a = pointVertices[triangle.vertices[0]].position;
+    const glm::vec3& b =pointVertices[triangle.vertices[1]].position;
+    const glm::vec3& c =pointVertices[triangle.vertices[2]].position;
+
+    glm::vec3 normal =glm::normalize(glm::cross(b - a, c - a));
+
+    //makes sure the normal always points upwardd direction
+    if (normal.y < 0.0f)
+    {
+        normal = -normal;
+    }
+
+    return normal;
+}
+
+float Renderer::calculateSurfaceHeight(
+    uint32_t triangleIndex,
+    const glm::vec3& barycentricCoordinates) const
+{
+    if (triangleIndex >= terrainTriangles.size())
+    {
+        return 0.0f;
+    }
+
+    const TerrainTriangle& triangle =terrainTriangles[triangleIndex];
+    const float heightA =pointVertices[triangle.vertices[0]].position.y;
+    const float heightB =pointVertices[triangle.vertices[1]].position.y;
+    const float heightC =pointVertices[triangle.vertices[2]].position.y;
+
+    return
+        barycentricCoordinates.x * heightA +
+        barycentricCoordinates.y * heightB +
+        barycentricCoordinates.z * heightC;
+}
+
+void Renderer::updateBallSimulation(float deltaTime)
+{
+    if (!ballSimulationInitialized ||
+        deltaTime <= 0.0f)
+    {
+        return;
+    }
+
+    uint32_t currentTriangle = 0;
+    glm::vec3 currentBarycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            ballPosition.x,
+            ballPosition.z,
+            currentTriangle,
+            currentBarycentricCoordinates))
+    {
+        //this resets the ball if it somehow leaves the surface
+        initializeBallSimulation();
+        return;
+    }
+
+    ballTriangle =static_cast<int32_t>(currentTriangle);
+
+    const glm::vec3 triangleNormal =calculateTriangleNormal(currentTriangle);
+
+    // Acceleration produced by gravity
+    const glm::vec3 gravity(0.0f,-9.81f,0.0f);
+
+    //this removes the part of gravity pointing into the surface
+    ballAcceleration = gravity -glm::dot(gravity, triangleNormal) *triangleNormal;
+
+    // Newton's second law:F = m * a
+    // Gravity force is m * g. Dividing by mass gives acceleration
+
+    //semi implicit Euler integration.
+    ballVelocity +=ballAcceleration * deltaTime;
+
+    // Keep the velocity tangent to the triangle.
+    ballVelocity -=
+        glm::dot(ballVelocity, triangleNormal) *
+        triangleNormal;
+
+    //small damping representing rolling resistance
+    const float damping = std::exp(-0.35f * deltaTime);
+
+    ballVelocity *= damping;
+    ballPosition +=ballVelocity * deltaTime;
+
+    //finds the triangle at the new position
+    uint32_t newTriangle = 0;
+    glm::vec3 newBarycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            ballPosition.x,
+            ballPosition.z,
+            newTriangle,
+            newBarycentricCoordinates))
+    {
+        initializeBallSimulation();
+        return;
+    }
+
+    ballTriangle =static_cast<int32_t>(newTriangle);
+
+    const float surfaceHeight =
+        calculateSurfaceHeight(newTriangle,newBarycentricCoordinates);
+
+    //this keeps the bottom ofsphere on surface
+    ballPosition.y =surfaceHeight + ballRadius;
+
+    updateBallVertexBuffer();
+}
+
+
 void Renderer::createBuffer(
     VkDeviceSize size,
     VkBufferUsageFlags usage,
@@ -635,6 +1080,30 @@ void Renderer::cleanup()
     }
 
     vkDestroyCommandPool(device, commandPool, nullptr);
+
+    if (ballIndexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,ballIndexBuffer,nullptr);
+        ballIndexBuffer = VK_NULL_HANDLE;
+    }
+
+    if (ballIndexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,ballIndexBufferMemory,nullptr);
+        ballIndexBufferMemory = VK_NULL_HANDLE;
+    }
+
+    if (ballVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,ballVertexBuffer,nullptr);
+        ballVertexBuffer = VK_NULL_HANDLE;
+    }
+
+    if (ballVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,ballVertexBufferMemory,nullptr);
+        ballVertexBufferMemory = VK_NULL_HANDLE;
+    }
 
     vkDestroyDevice(device, nullptr);
 
@@ -1288,6 +1757,22 @@ void Renderer::recordCommandBuffer(
         0,
         0);
 
+    //this draws the ball
+    VkBuffer ballVertexBuffers[] = {ballVertexBuffer};
+    VkDeviceSize ballOffsets[] = {0};
+
+    vkCmdBindVertexBuffers(commandBuffer,0,1,ballVertexBuffers,ballOffsets);
+    vkCmdBindIndexBuffer(commandBuffer,ballIndexBuffer,0,VK_INDEX_TYPE_UINT32);
+
+    vkCmdDrawIndexed(
+        commandBuffer,
+        static_cast<uint32_t>(ballIndices.size()),
+        1,
+        0,
+        0,
+        0);
+
+
     vkCmdEndRenderPass(commandBuffer);
 
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
@@ -1325,6 +1810,19 @@ void Renderer::createSyncObjects()
 void Renderer::drawFrame()
 {
     vkWaitForFences(device, 1, &inFlightFences[currentFrame], VK_TRUE, UINT64_MAX);
+
+    const auto currentTime =std::chrono::steady_clock::now();
+    float deltaTime =std::chrono::duration<float>(currentTime - previousFrameTime).count();
+
+    previousFrameTime = currentTime;
+
+    //this avoids a very large movement after pausing or debugging
+    if (deltaTime > 0.033f)
+    {
+        deltaTime = 0.033f;
+    }
+
+    updateBallSimulation(deltaTime);
 
     uint32_t imageIndex;
     VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);
