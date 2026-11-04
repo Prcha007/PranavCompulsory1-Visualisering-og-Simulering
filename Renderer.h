@@ -121,7 +121,7 @@ private:
     VkBuffer ballIndexBuffer = VK_NULL_HANDLE;
     VkDeviceMemory ballIndexBufferMemory = VK_NULL_HANDLE;
 
-    // ball simulationn
+    //ball simulationn
     glm::vec3 ballPosition{6.0f, 0.0f, 5.0f};
     glm::vec3 ballVelocity{0.0f};
     glm::vec3 ballAcceleration{0.0f};
@@ -131,6 +131,31 @@ private:
 
     std::chrono::steady_clock::time_point previousFrameTime{};
     bool ballSimulationInitialized = false;
+
+    //biquadratic spline surface
+    std::vector<glm::vec3> splineControlPoints;
+
+    std::vector<float> splineKnotVectorU;
+    std::vector<float> splineKnotVectorV;
+    std::vector<PointVertex> splineVertices;
+    std::vector<uint32_t> splineIndices;
+
+    VkBuffer splineVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory splineVertexBufferMemory = VK_NULL_HANDLE;
+
+    VkBuffer splineIndexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory splineIndexBufferMemory = VK_NULL_HANDLE;
+
+    //the spline uses a 3 x 3 control-point grid
+    uint32_t splineControlPointCountU = 4;
+    uint32_t splineControlPointCountV = 3;
+
+    //biquadratic means degree 2 in both directions
+    uint32_t splineDegree = 2;
+
+    //number of sampled points used for visualization
+    uint32_t splineSamplesU = 31;
+    uint32_t splineSamplesV = 31;
 
     // Logger
     class Logger& mLogger;
@@ -171,6 +196,26 @@ private:
     //newton law simulation
     void initializeBallSimulation();
     void updateBallSimulation(float deltaTime);
+
+    //for biquadratic spline surface
+    void initializeSplineControlPoints();
+    void initializeSplineKnotVectors();
+
+    uint32_t findSplineKnotInterval(
+        const std::vector<float>& knotVector,
+        uint32_t degree,
+        uint32_t controlPointCount,
+        float parameter) const;
+
+    std::array<float, 3> computeQuadraticSplineCoefficients(
+        float parameter,
+        uint32_t knotInterval,
+        const std::vector<float>& knotVector) const;
+
+    glm::vec3 evaluateSplineSurface(float u,float v) const;
+
+    void createSplineSurface();
+    void createSplineBuffers();
 
     bool findTriangleAtPosition(float x,float z,uint32_t& triangleIndex,glm::vec3& barycentricCoordinates) const;
 

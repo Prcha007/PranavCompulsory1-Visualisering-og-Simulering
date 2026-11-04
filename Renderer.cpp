@@ -88,12 +88,17 @@ void Renderer::initVulkan()
     saveTriangulation(PATH + "simulation_triangulation.txt");
     createPointVertexBuffer();
     createTriangleIndexBuffer();
+
+    initializeSplineControlPoints(); //spline initialization
+    initializeSplineKnotVectors();
+    createSplineSurface();
+    createSplineBuffers();
+    createSwapChain();
+
     createBallMesh(12, 20);
     createBallBuffers();
     initializeBallSimulation();
 
-    createPointVertexBuffer();
-    createSwapChain();
     createImageViews();
     createRenderPass();
     createGraphicsPipeline();
@@ -1053,6 +1058,11 @@ void Renderer::cleanupSwapChain()
 
 void Renderer::cleanup()
 {
+    if (device != VK_NULL_HANDLE)
+    {
+        vkDeviceWaitIdle(device);
+    }
+
     cleanupSwapChain();
 
     if (pointVertexBuffer != VK_NULL_HANDLE)
@@ -1103,6 +1113,30 @@ void Renderer::cleanup()
     {
         vkFreeMemory(device,ballVertexBufferMemory,nullptr);
         ballVertexBufferMemory = VK_NULL_HANDLE;
+    }
+
+    if (splineIndexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,splineIndexBuffer,nullptr);
+        splineIndexBuffer = VK_NULL_HANDLE;
+    }
+
+    if (splineIndexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,splineIndexBufferMemory,nullptr);
+        splineIndexBufferMemory = VK_NULL_HANDLE;
+    }
+
+    if (splineVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,splineVertexBuffer,nullptr);
+        splineVertexBuffer = VK_NULL_HANDLE;
+    }
+
+    if (splineVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,splineVertexBufferMemory,nullptr);
+        splineVertexBufferMemory = VK_NULL_HANDLE;
     }
 
     vkDestroyDevice(device, nullptr);
@@ -1773,6 +1807,32 @@ void Renderer::recordCommandBuffer(
         0);
 
 
+    //this draws the biquadratic spline surface
+    VkBuffer splineVertexBuffers[] = {splineVertexBuffer};
+
+    VkDeviceSize splineOffsets[] = {0};
+
+    vkCmdBindVertexBuffers(
+        commandBuffer,
+        0,
+        1,
+        splineVertexBuffers,
+        splineOffsets);
+
+    vkCmdBindIndexBuffer(
+        commandBuffer,
+        splineIndexBuffer,
+        0,
+        VK_INDEX_TYPE_UINT32);
+
+    vkCmdDrawIndexed(
+        commandBuffer,
+        static_cast<uint32_t>(splineIndices.size()),
+        1,
+        0,
+        0,
+        0);
+
     vkCmdEndRenderPass(commandBuffer);
 
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
@@ -1882,6 +1942,344 @@ void Renderer::drawFrame()
     }
 
     currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
+}
+
+void Renderer::initializeSplineControlPoints()
+{
+    splineControlPoints.clear();
+    splineControlPointCountU = 4;
+    splineControlPointCountV = 3;
+    splineDegree = 2;
+
+    //control points are stored one row at a time
+    //row 0
+    splineControlPoints.push_back(
+        glm::vec3(-6.0f, 1.0f, -5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(-2.0f, 1.0f, -5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(2.0f, 1.0f, -5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3( 6.0f, 1.0f, -5.0f));
+
+
+    //row 1
+    splineControlPoints.push_back(
+        glm::vec3(-6.0f, 1.0f, 0.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(-2.0f, 5.0f, 0.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(2.0f, 5.0f, 0.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3( 6.0f, 1.0f, 0.0f));
+
+    //row 2
+    splineControlPoints.push_back(
+        glm::vec3(-6.0f, 1.0f, 5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(-2.0f, 1.0f, 5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3(2.0f, 1.0f, 5.0f));
+
+    splineControlPoints.push_back(
+        glm::vec3( 6.0f, 1.0f, 5.0f));
+
+
+    mLogger << "Spline control points initialized: "
+            << splineControlPoints.size()<< endl;
+}
+
+void Renderer::initializeSplineKnotVectors()
+{
+
+    splineKnotVectorU = {0.0f, 0.0f, 0.0f,1.0f,2.0f, 2.0f, 2.0f};
+    splineKnotVectorV = {0.0f, 0.0f, 0.0f,1.0f, 1.0f, 1.0f};
+
+    mLogger << "Spline knot vectors initialized."<< endl;
+}
+
+uint32_t Renderer::findSplineKnotInterval(
+    const std::vector<float>& knotVector,
+    uint32_t degree,
+    uint32_t controlPointCount,
+    float parameter) const
+{
+    //handles the final endpoinr
+    if (parameter >= knotVector[controlPointCount])
+    {
+        return controlPointCount - 1;
+    }
+
+    for (uint32_t interval = degree;
+         interval < controlPointCount;++interval)
+    {
+        if (parameter >= knotVector[interval] &&
+            parameter < knotVector[interval + 1])
+        {
+            return interval;
+        }
+    }
+
+    return degree;
+}
+
+std::array<float, 3>
+Renderer::computeQuadraticSplineCoefficients(
+    float parameter,
+    uint32_t knotInterval,
+    const std::vector<float>& knotVector) const
+{
+    const uint32_t mu = knotInterval;
+
+    auto weight =
+        [&](uint32_t index, uint32_t degree) -> float
+    {
+        const float denominator =
+            knotVector[index + degree] -
+            knotVector[index];
+
+        if (std::abs(denominator) < 0.000001f)
+        {
+            return 0.0f;
+        }
+
+        return
+            (parameter - knotVector[index]) /
+            denominator;
+    };
+
+    const float wMu1 =weight(mu, 1);
+    const float wMu2 =weight(mu, 2);
+    const float wPrevious2 =weight(mu - 1, 2);
+
+    std::array<float, 3> coefficients{};
+
+    // B_(mu-2),2
+    coefficients[0] =
+        (1.0f - wMu1) *
+        (1.0f - wPrevious2);
+
+    // B_(mu-1),2
+    coefficients[1] =
+        wMu1 * (1.0f - wMu2) +
+        (1.0f - wMu1) * wPrevious2;
+
+    // B_mu,2
+    coefficients[2] =wMu1 * wMu2;
+
+    return coefficients;
+}
+
+glm::vec3 Renderer::evaluateSplineSurface(
+    float u,
+    float v) const
+{
+    const uint32_t intervalU =
+        findSplineKnotInterval(splineKnotVectorU, splineDegree,splineControlPointCountU,u);
+
+    const uint32_t intervalV =findSplineKnotInterval(splineKnotVectorV,splineDegree,splineControlPointCountV,v);
+
+    const std::array<float, 3> coefficientsU =
+        computeQuadraticSplineCoefficients(u,intervalU,splineKnotVectorU);
+
+    const std::array<float, 3> coefficientsV =
+        computeQuadraticSplineCoefficients(v,intervalV,splineKnotVectorV);
+
+    glm::vec3 result(0.0f);
+
+    for (uint32_t localV = 0; localV < 3; ++localV)
+    {
+        const uint32_t controlV =intervalV - 2 + localV;
+
+        for (uint32_t localU = 0; localU < 3; ++localU)
+        {
+            const uint32_t controlU =intervalU - 2 + localU;
+
+            const uint32_t controlPointIndex =controlV * splineControlPointCountU +controlU;
+
+            const float combinedWeight =
+                coefficientsU[localU] *coefficientsV[localV];
+
+            result +=
+                combinedWeight *splineControlPoints[controlPointIndex];
+        }
+    }
+
+    return result;
+}
+
+void Renderer::createSplineSurface()
+{
+    splineVertices.clear();
+    splineIndices.clear();
+
+    const float minimumU =
+        splineKnotVectorU[splineDegree];
+
+    const float maximumU =
+        splineKnotVectorU[splineControlPointCountU];
+
+    const float minimumV =
+        splineKnotVectorV[splineDegree];
+
+    const float maximumV =
+        splineKnotVectorV[splineControlPointCountV];
+
+    // Sample the spline surface at regular parameter intervals.
+    for (uint32_t row = 0; row < splineSamplesV; ++row)
+    {
+        const float vFraction =
+            static_cast<float>(row) /
+            static_cast<float>(splineSamplesV - 1);
+
+        const float v =
+            minimumV +
+            vFraction * (maximumV - minimumV);
+
+        for (uint32_t column = 0;
+             column < splineSamplesU;
+             ++column)
+        {
+            const float uFraction =
+                static_cast<float>(column) /
+                static_cast<float>(splineSamplesU - 1);
+
+            const float u =
+                minimumU +
+                uFraction * (maximumU - minimumU);
+
+            PointVertex vertex{};
+            vertex.position = evaluateSplineSurface(u, v);
+
+            // Purple/pink colour distinguishes the spline
+            // from the blue terrain.
+            vertex.color = glm::vec3(
+                1.0f,
+                0.15f + 0.55f * vFraction,
+                0.75f);
+
+            splineVertices.push_back(vertex);
+        }
+    }
+
+    //two triangles for each sampled grid cell
+    for (uint32_t row = 0;
+         row < splineSamplesV - 1;
+         ++row)
+    {
+        for (uint32_t column = 0;
+             column < splineSamplesU - 1;
+             ++column)
+        {
+            const uint32_t topLeft =
+                row * splineSamplesU + column;
+
+            const uint32_t topRight =
+                topLeft + 1;
+
+            const uint32_t bottomLeft =
+                (row + 1) * splineSamplesU + column;
+
+            const uint32_t bottomRight =
+                bottomLeft + 1;
+
+            splineIndices.push_back(topLeft);
+            splineIndices.push_back(bottomLeft);
+            splineIndices.push_back(topRight);
+
+            splineIndices.push_back(topRight);
+            splineIndices.push_back(bottomLeft);
+            splineIndices.push_back(bottomRight);
+        }
+    }
+
+    mLogger << "Spline surface created: "
+            << splineVertices.size()
+            << " vertices and "
+            << splineIndices.size() / 3
+            << " triangles."
+            << endl;
+}
+
+void Renderer::createSplineBuffers()
+{
+    if (splineVertices.empty() || splineIndices.empty())
+    {
+        throw std::runtime_error(
+            "Cannot create spline buffers because spline geometry is empty.");
+    }
+
+    const VkDeviceSize vertexBufferSize =
+        sizeof(PointVertex) * splineVertices.size();
+
+    createBuffer(
+        vertexBufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        splineVertexBuffer,
+        splineVertexBufferMemory);
+
+    void* vertexData = nullptr;
+
+    if (vkMapMemory(
+            device,
+            splineVertexBufferMemory,
+            0,
+            vertexBufferSize,
+            0,
+            &vertexData) != VK_SUCCESS)
+    {
+        throw std::runtime_error(
+            "Failed to map spline vertex-buffer memory.");
+    }
+
+    std::memcpy(
+        vertexData,
+        splineVertices.data(),
+        static_cast<std::size_t>(vertexBufferSize));
+
+    vkUnmapMemory(device, splineVertexBufferMemory);
+
+    const VkDeviceSize indexBufferSize =
+        sizeof(uint32_t) * splineIndices.size();
+
+    createBuffer(
+        indexBufferSize,
+        VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        splineIndexBuffer,
+        splineIndexBufferMemory);
+
+    void* indexData = nullptr;
+
+    if (vkMapMemory(
+            device,
+            splineIndexBufferMemory,
+            0,
+            indexBufferSize,
+            0,
+            &indexData) != VK_SUCCESS)
+    {
+        throw std::runtime_error(
+            "Failed to map spline index-buffer memory.");
+    }
+
+    std::memcpy(indexData,splineIndices.data(),
+        static_cast<std::size_t>(indexBufferSize));
+
+    vkUnmapMemory(device, splineIndexBufferMemory);
+
+    mLogger << "Spline Vulkan buffers created."<< endl;
 }
 
 VkShaderModule Renderer::createShaderModule(const std::vector<char>& code)
