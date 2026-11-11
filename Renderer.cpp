@@ -22,6 +22,8 @@
 #include "MainWindow.h"
 #include "unordered_map"
 #include <cmath>
+#include <array>
+#include <limits>
 
 #ifdef _WIN32			// Windows specific includes
 #define NOMINMAX		// Prevent Windows.h from defining min/max macros
@@ -83,9 +85,14 @@ void Renderer::initVulkan()
     pickPhysicalDevice();
     createLogicalDevice();
 
-    createSimulationSurface(31, 31, 20.0f);
+    //this loads terrain converted from the Kartverket LAZ file
+    loadPointCloud(PATH + "laz_text.txt");
+
+    //constructs the triangular surface from the LAS-derived points
+    constructRegularTriangulation(150, 150);
     calculateTriangleNeighbours();
-    saveTriangulation(PATH + "simulation_triangulation.txt");
+
+    saveTriangulation(PATH + "las_terrain_triangulation.txt");
     createPointVertexBuffer();
     createTriangleIndexBuffer();
 
@@ -796,25 +803,46 @@ void Renderer::updateBallVertexBuffer()
 
 void Renderer::initializeBallSimulation()
 {
-    //starts the ball on one elevated side of the bowl
-    ballPosition.x = 6.0f;
-    ballPosition.z = 5.0f;
+    if (terrainTriangles.empty() || pointVertices.empty())
+    {
+        throw std::runtime_error("Cannot initialize ball without terrain.");
+    }
 
-    //simulation surface uses y = 0.035 * (x² + z²)
-    const float surfaceHeight =0.035f *(ballPosition.x * ballPosition.x +ballPosition.z * ballPosition.z);
+    //selects an actual triangle from the LAS-derived terrain.
+    const uint32_t triangleIndex =
+        static_cast<uint32_t>(terrainTriangles.size() / 4);
 
-    ballPosition.y = surfaceHeight + ballRadius;
+    const TerrainTriangle& triangle =
+        terrainTriangles[triangleIndex];
 
-    ballVelocity = glm::vec3(0.0f);
+    const glm::vec3& a =
+        pointVertices[triangle.vertices[0]].position;
+
+    const glm::vec3& b =
+        pointVertices[triangle.vertices[1]].position;
+
+    const glm::vec3& c =
+        pointVertices[triangle.vertices[2]].position;
+
+    //begins at the centre of the selected terrain triangle.
+    ballPosition = (a + b + c) / 3.0f;
+    ballPosition.y += ballRadius;
+
+    ballTriangle = static_cast<int32_t>(triangleIndex);
+
+    //thisn gives the ball a small initial horizontal velocity.
+    ballVelocity = glm::vec3(0.8f, 0.0f, 0.4f);
     ballAcceleration = glm::vec3(0.0f);
 
     previousFrameTime = std::chrono::steady_clock::now();
     ballSimulationInitialized = true;
 
     updateBallVertexBuffer();
-    mLogger << "Ball simulation initialized."<< endl;
-}
 
+    mLogger
+        << "Ball placed on LAS-derived terrain."
+        << endl;
+}
 
 
 bool Renderer::findTriangleAtPosition(
@@ -960,6 +988,7 @@ void Renderer::updateBallSimulation(float deltaTime)
     const float damping = std::exp(-0.35f * deltaTime);
 
     ballVelocity *= damping;
+    const glm::vec3 previousValidPosition = ballPosition;
     ballPosition +=ballVelocity * deltaTime;
 
     //finds the triangle at the new position
@@ -972,7 +1001,15 @@ void Renderer::updateBallSimulation(float deltaTime)
             newTriangle,
             newBarycentricCoordinates))
     {
-        initializeBallSimulation();
+        // The new position entered a gap or left the LAS terrain.
+        // Return to the last valid position and reverse the horizontal
+        // velocity instead of continuously resetting the simulation.
+        ballPosition = previousValidPosition;
+
+        ballVelocity.x *= -0.7f;
+        ballVelocity.z *= -0.7f;
+
+        updateBallVertexBuffer();
         return;
     }
 
@@ -1947,54 +1984,80 @@ void Renderer::drawFrame()
 void Renderer::initializeSplineControlPoints()
 {
     splineControlPoints.clear();
+
     splineControlPointCountU = 4;
     splineControlPointCountV = 3;
     splineDegree = 2;
 
-    //control points are stored one row at a time
-    //row 0
-    splineControlPoints.push_back(
-        glm::vec3(-6.0f, 1.0f, -5.0f));
+    // X and Z locations where the LAS terrain is sampled.
+    const std::array<float, 4> sampleX{
+        -6.0f, -2.0f, 2.0f, 6.0f
+    };
 
-    splineControlPoints.push_back(
-        glm::vec3(-2.0f, 1.0f, -5.0f));
+    const std::array<float, 3> sampleZ{
+        -5.0f, 0.0f, 5.0f
+    };
 
-    splineControlPoints.push_back(
-        glm::vec3(2.0f, 1.0f, -5.0f));
+    // Store one V row at a time.
+    for (float z : sampleZ)
+    {
+        for (float x : sampleX)
+        {
+            uint32_t triangleIndex = 0;
+            glm::vec3 barycentricCoordinates{0.0f};
 
-    splineControlPoints.push_back(
-        glm::vec3( 6.0f, 1.0f, -5.0f));
+            float terrainHeight = 0.0f;
 
+            // Find the LAS-terrain triangle underneath this XZ position.
+            if (findTriangleAtPosition(
+                    x,
+                    z,
+                    triangleIndex,
+                    barycentricCoordinates))
+            {
+                terrainHeight =
+                    calculateSurfaceHeight(
+                        triangleIndex,
+                        barycentricCoordinates);
+            }
+            else
+            {
+                //use the nearest LAS terrain vertex.
+                float nearestDistanceSquared =
+                    std::numeric_limits<float>::max();
 
-    //row 1
-    splineControlPoints.push_back(
-        glm::vec3(-6.0f, 1.0f, 0.0f));
+                for (const PointVertex& vertex : pointVertices)
+                {
+                    const float deltaX =
+                        vertex.position.x - x;
 
-    splineControlPoints.push_back(
-        glm::vec3(-2.0f, 5.0f, 0.0f));
+                    const float deltaZ =
+                        vertex.position.z - z;
 
-    splineControlPoints.push_back(
-        glm::vec3(2.0f, 5.0f, 0.0f));
+                    const float distanceSquared =
+                        deltaX * deltaX + deltaZ * deltaZ;
 
-    splineControlPoints.push_back(
-        glm::vec3( 6.0f, 1.0f, 0.0f));
+                    if (distanceSquared < nearestDistanceSquared)
+                    {
+                        nearestDistanceSquared = distanceSquared;
+                        terrainHeight = vertex.position.y;
+                    }
+                }
+            }
 
-    //row 2
-    splineControlPoints.push_back(
-        glm::vec3(-6.0f, 1.0f, 5.0f));
+            // Slight offset prevents the pink spline from overlapping exactly with the blue terrain wireframe.
+            splineControlPoints.push_back(
+                glm::vec3(
+                    x,
+                    terrainHeight + 0.15f,
+                    z));
+        }
+    }
 
-    splineControlPoints.push_back(
-        glm::vec3(-2.0f, 1.0f, 5.0f));
-
-    splineControlPoints.push_back(
-        glm::vec3(2.0f, 1.0f, 5.0f));
-
-    splineControlPoints.push_back(
-        glm::vec3( 6.0f, 1.0f, 5.0f));
-
-
-    mLogger << "Spline control points initialized: "
-            << splineControlPoints.size()<< endl;
+    mLogger
+        << "LAS-derived spline control points initialized: "
+        << splineControlPoints.size()
+        << endl;
 }
 
 void Renderer::initializeSplineKnotVectors()
