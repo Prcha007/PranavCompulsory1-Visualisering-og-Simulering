@@ -23,11 +23,13 @@ struct PointVertex
 {
     glm::vec3 position;
     glm::vec3 color;
+    glm::vec3 normal{0.0f, 1.0f, 0.0f};
+
 
     static VkVertexInputBindingDescription
     getBindingDescription();
 
-    static std::array<VkVertexInputAttributeDescription, 2>
+    static std::array<VkVertexInputAttributeDescription, 3>
     getAttributeDescriptions();
 };
 
@@ -180,6 +182,7 @@ private:
     void loadPointCloud(const std::string& filename);
     void constructRegularTriangulation(uint32_t gridWidth, uint32_t gridDepth);
     void calculateTriangleNeighbours();
+    void calculateTerrainVertexNormals();
     void saveTriangulation(const std::string& filename);
     void createPointVertexBuffer();
     void createTriangleIndexBuffer();

@@ -45,9 +45,9 @@ VkVertexInputBindingDescription PointVertex::getBindingDescription()
     return description;
 }
 
-std::array<VkVertexInputAttributeDescription, 2> PointVertex::getAttributeDescriptions()
+std::array<VkVertexInputAttributeDescription, 3> PointVertex::getAttributeDescriptions()
 {
-    std::array<VkVertexInputAttributeDescription, 2> descriptions{};
+    std::array<VkVertexInputAttributeDescription, 3> descriptions{};
 
     descriptions[0].binding = 0;
     descriptions[0].location = 0;
@@ -58,6 +58,11 @@ std::array<VkVertexInputAttributeDescription, 2> PointVertex::getAttributeDescri
     descriptions[1].location = 1;
     descriptions[1].format = VK_FORMAT_R32G32B32_SFLOAT;
     descriptions[1].offset = offsetof(PointVertex, color);
+
+    descriptions[2].binding = 0;
+    descriptions[2].location = 2;
+    descriptions[2].format = VK_FORMAT_R32G32B32_SFLOAT;
+    descriptions[2].offset = offsetof(PointVertex, normal);
 
     return descriptions;
 }
@@ -89,8 +94,9 @@ void Renderer::initVulkan()
     loadPointCloud(PATH + "laz_text.txt");
 
     //constructs the triangular surface from the LAS-derived points
-    constructRegularTriangulation(150, 150);
+    constructRegularTriangulation(100, 75);
     calculateTriangleNeighbours();
+    calculateTerrainVertexNormals();
 
     saveTriangulation(PATH + "las_terrain_triangulation.txt");
     createPointVertexBuffer();
@@ -321,6 +327,9 @@ void Renderer::createBallMesh(
                 ballRadius * cosTheta,
                 ballRadius * sinTheta * sinPhi);
 
+            //sphere's normal points from its centre toward its surface
+            vertex.normal = glm::normalize(vertex.position);
+
             //this is ball
             vertex.color = glm::vec3(1.0f, 0.15f, 0.05f);
 
@@ -550,6 +559,67 @@ void Renderer::constructRegularTriangulation(uint32_t gridWidth,uint32_t gridDep
     LOGP(
         "Regular triangulation: %u triangles",
         static_cast<unsigned int>(terrainTriangles.size()));
+}
+
+void Renderer::calculateTerrainVertexNormals()
+{
+    for (PointVertex& vertex : pointVertices)
+    {
+        vertex.normal = glm::vec3(0.0f);
+    }
+
+    //calculate one normal for every triangle and add it to each of the triangle's three vertices.
+    for (const TerrainTriangle& triangle : terrainTriangles)
+    {
+        PointVertex& vertexA =
+            pointVertices[triangle.vertices[0]];
+
+        PointVertex& vertexB =
+            pointVertices[triangle.vertices[1]];
+
+        PointVertex& vertexC =
+            pointVertices[triangle.vertices[2]];
+
+        const glm::vec3 edgeAB =
+            vertexB.position - vertexA.position;
+
+        const glm::vec3 edgeAC =
+            vertexC.position - vertexA.position;
+
+        glm::vec3 triangleNormal =
+            glm::cross(edgeAB, edgeAC);
+
+        //make the terrain normal point upward.
+        if (triangleNormal.y < 0.0f)
+        {
+            triangleNormal = -triangleNormal;
+        }
+
+        vertexA.normal += triangleNormal;
+        vertexB.normal += triangleNormal;
+        vertexC.normal += triangleNormal;
+    }
+
+    // Average the surrounding triangle directions by
+    // normalizing the accumulated value.
+    for (PointVertex& vertex : pointVertices)
+    {
+        const float normalLength =
+            glm::length(vertex.normal);
+
+        if (normalLength > 0.000001f)
+        {
+            vertex.normal =glm::normalize(vertex.normal);
+        }
+        else
+        {
+            vertex.normal =glm::vec3(0.0f, 1.0f, 0.0f);
+        }
+    }
+
+    mLogger
+        << "Calculated smooth normals for "
+        << pointVertices.size()<< " terrain vertices."<< endl;
 }
 
 void Renderer::calculateTriangleNeighbours()
@@ -1605,7 +1675,7 @@ void Renderer::createGraphicsPipeline()
     rasterizer.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rasterizer.depthClampEnable = VK_FALSE;
     rasterizer.rasterizerDiscardEnable = VK_FALSE;
-    rasterizer.polygonMode = VK_POLYGON_MODE_LINE;
+    rasterizer.polygonMode = VK_POLYGON_MODE_FILL;
     rasterizer.lineWidth = 1.0f;                    // set to wider lines if using VK_POLYGON_MODE_LINE
     rasterizer.cullMode = VK_CULL_MODE_NONE;
     rasterizer.frontFace = VK_FRONT_FACE_CLOCKWISE; // VK_FRONT_FACE_COUNTER_CLOCKWISE
@@ -1845,7 +1915,7 @@ void Renderer::recordCommandBuffer(
 
 
     //this draws the biquadratic spline surface
-    VkBuffer splineVertexBuffers[] = {splineVertexBuffer};
+    /*VkBuffer splineVertexBuffers[] = {splineVertexBuffer};
 
     VkDeviceSize splineOffsets[] = {0};
 
@@ -1869,6 +1939,8 @@ void Renderer::recordCommandBuffer(
         0,
         0,
         0);
+
+*/
 
     vkCmdEndRenderPass(commandBuffer);
 
