@@ -103,6 +103,7 @@ void Renderer::initVulkan()
 
 
     saveTriangulation(PATH + "las_terrain_triangulation.txt");
+    createStaticObstacle();
     createPointVertexBuffer();
     createTriangleIndexBuffer();
 
@@ -114,6 +115,8 @@ void Renderer::initVulkan()
 
     createBallMesh(12, 20);
     createBallBuffers();
+    createBallTraceBuffer();
+
     initializeBallSimulation();
 
     createImageViews();
@@ -692,6 +695,351 @@ bool Renderer::isInsideFrictionArea(
         z <= frictionAreaCenter.y + frictionAreaHalfDepth;
 }
 
+
+void Renderer::createStaticObstacle()
+{
+    if (!frictionAreaInitialized)
+    {
+        return;
+    }
+
+    //put the obstacle in the ball's path,near the middle of the friction area
+    const float obstacleX = frictionAreaCenter.x - 0.8f;
+    const float obstacleZ = frictionAreaCenter.y - 0.4f;
+
+    uint32_t terrainTriangle = 0;
+    glm::vec3 barycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            obstacleX,
+            obstacleZ,
+            terrainTriangle,
+            barycentricCoordinates))
+    {
+        mLogger
+            << "Could not place static obstacle on terrain."
+            << endl;
+
+        return;
+    }
+
+    const float terrainHeight =
+        calculateSurfaceHeight(
+            terrainTriangle,
+            barycentricCoordinates);
+
+    // Position refers to the centre of the cube
+    obstaclePosition = glm::vec3(
+        obstacleX,
+        terrainHeight + obstacleHalfSize.y,
+        obstacleZ);
+
+    const float left =
+        obstaclePosition.x - obstacleHalfSize.x;
+
+    const float right =
+        obstaclePosition.x + obstacleHalfSize.x;
+
+    const float bottom =
+        obstaclePosition.y - obstacleHalfSize.y;
+
+    const float top =
+        obstaclePosition.y + obstacleHalfSize.y;
+
+    const float back =
+        obstaclePosition.z - obstacleHalfSize.z;
+
+    const float front =
+        obstaclePosition.z + obstacleHalfSize.z;
+
+    const glm::vec3 obstacleColor(
+        0.80f,
+        0.10f,
+        0.15f);
+
+    //this adds one cube face using four unique vertices.
+    auto addFace =
+        [&](const glm::vec3& p0,
+            const glm::vec3& p1,
+            const glm::vec3& p2,
+            const glm::vec3& p3,
+            const glm::vec3& normal)
+    {
+        const uint32_t firstVertex =static_cast<uint32_t>(pointVertices.size());
+
+        PointVertex v0{};
+        v0.position = p0;
+        v0.color = obstacleColor;
+        v0.normal = normal;
+
+        PointVertex v1{};
+        v1.position = p1;
+        v1.color = obstacleColor;
+        v1.normal = normal;
+
+        PointVertex v2{};
+        v2.position = p2;
+        v2.color = obstacleColor;
+        v2.normal = normal;
+
+        PointVertex v3{};
+        v3.position = p3;
+        v3.color = obstacleColor;
+        v3.normal = normal;
+
+        pointVertices.push_back(v0);
+        pointVertices.push_back(v1);
+        pointVertices.push_back(v2);
+        pointVertices.push_back(v3);
+
+        triangleIndices.push_back(firstVertex + 0);
+        triangleIndices.push_back(firstVertex + 1);
+        triangleIndices.push_back(firstVertex + 2);
+
+        triangleIndices.push_back(firstVertex + 2);
+        triangleIndices.push_back(firstVertex + 3);
+        triangleIndices.push_back(firstVertex + 0);
+    };
+
+    //front face
+    addFace(
+        glm::vec3(left, bottom, front),
+        glm::vec3(right, bottom, front),
+        glm::vec3(right, top, front),
+        glm::vec3(left, top, front),
+        glm::vec3(0.0f, 0.0f, 1.0f));
+
+    // back face
+    addFace(
+        glm::vec3(right, bottom, back),
+        glm::vec3(left, bottom, back),
+        glm::vec3(left, top, back),
+        glm::vec3(right, top, back),
+        glm::vec3(0.0f, 0.0f, -1.0f));
+
+    // left face
+    addFace(
+        glm::vec3(left, bottom, back),
+        glm::vec3(left, bottom, front),
+        glm::vec3(left, top, front),
+        glm::vec3(left, top, back),
+        glm::vec3(-1.0f, 0.0f, 0.0f));
+
+    //right face
+    addFace(
+        glm::vec3(right, bottom, front),
+        glm::vec3(right, bottom, back),
+        glm::vec3(right, top, back),
+        glm::vec3(right, top, front),
+        glm::vec3(1.0f, 0.0f, 0.0f));
+
+    //top face
+    addFace(
+        glm::vec3(left, top, front),
+        glm::vec3(right, top, front),
+        glm::vec3(right, top, back),
+        glm::vec3(left, top, back),
+        glm::vec3(0.0f, 1.0f, 0.0f));
+
+    //bottom face
+    addFace(
+        glm::vec3(left, bottom, back),
+        glm::vec3(right, bottom, back),
+        glm::vec3(right, bottom, front),
+        glm::vec3(left, bottom, front),
+        glm::vec3(0.0f, -1.0f, 0.0f));
+
+    obstacleInitialized = true;
+
+    mLogger<< "Static obstacle created."<< endl;
+}
+
+void Renderer::resolveBallObstacleCollision()
+{
+    if (!obstacleInitialized)
+    {
+        return;
+    }
+
+    const glm::vec3 boxMinimum =obstaclePosition - obstacleHalfSize;
+    const glm::vec3 boxMaximum =obstaclePosition + obstacleHalfSize;
+
+    //this finds the closest point on the cube to the ball centre
+    const glm::vec3 closestPoint(
+        std::clamp(ballPosition.x,boxMinimum.x,boxMaximum.x),
+        std::clamp(ballPosition.y,boxMinimum.y,boxMaximum.y),
+        std::clamp(ballPosition.z,boxMinimum.z,boxMaximum.z));
+
+    const glm::vec3 difference =
+        ballPosition - closestPoint;
+
+    const float distanceSquared =
+        glm::dot(difference, difference);
+
+    const float radiusSquared =
+        ballRadius * ballRadius;
+
+    const bool collision =
+        distanceSquared < radiusSquared;
+
+    if (!collision)
+    {
+        ballWasTouchingObstacle = false;
+        return;
+    }
+
+    glm::vec3 collisionNormal{0.0f};
+
+    const float distance =std::sqrt(distanceSquared);
+
+    if (distance > 0.000001f)
+    {
+        collisionNormal =difference / distance;
+    }
+    else
+    {
+        //fallback if the centre enters the cube
+        glm::vec3 horizontalVelocity(ballVelocity.x,0.0f,ballVelocity.z);
+
+        const float speed =glm::length(horizontalVelocity);
+
+        if (speed > 0.000001f)
+        {
+            collisionNormal =-horizontalVelocity / speed;
+        }
+        else
+        {
+            collisionNormal =glm::vec3(-1.0f, 0.0f, 0.0f);
+        }
+    }
+
+    //this moves the ball outside the obstacl
+    const float penetration =
+        ballRadius - distance;
+
+    ballPosition +=
+        collisionNormal * penetration;
+
+    //reflects velocityy only when moving into the obstacle
+    const float velocityTowardObstacle =
+        glm::dot(ballVelocity,collisionNormal);
+
+    if (velocityTowardObstacle < 0.0f)
+    {
+        const float restitution = 0.85f;
+        ballVelocity -=(1.0f + restitution) *velocityTowardObstacle *collisionNormal;
+    }
+
+    if (!ballWasTouchingObstacle)
+    {
+        mLogger<< "Ball collided with static obstacle."<< endl;
+    }
+
+    ballWasTouchingObstacle = true;
+}
+
+void Renderer::createBallTraceBuffer()
+{
+    //every trace marker is one triangle with three vertices
+    const VkDeviceSize bufferSize =static_cast<VkDeviceSize>(maximumTracePoints * 3 *sizeof(PointVertex));
+
+    createBuffer(
+        bufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        ballTraceVertexBuffer,
+        ballTraceVertexBufferMemory);
+
+    mLogger<< "Ball trace buffer created."<< endl;
+}
+
+void Renderer::updateBallTrace()
+{
+    const float minimumDistance = 0.08f;
+
+    if (tracePositionInitialized)
+    {
+        const float distance =
+            glm::length(
+                ballPosition -
+                lastTracePosition);
+
+        if (distance < minimumDistance)
+        {
+            return;
+        }
+    }
+
+    //remove the oldest marker when the buffer is full
+    if (ballTraceVertices.size() / 3 >=maximumTracePoints)
+    {
+        ballTraceVertices.erase(ballTraceVertices.begin(),ballTraceVertices.begin() + 3);
+    }
+
+    //put each marker slightly above the terrain
+    const glm::vec3 traceCentre(ballPosition.x,ballPosition.y - ballRadius + 0.04f,ballPosition.z);
+
+    const float markerSize = 0.11f;
+    const glm::vec3 traceColor(1.0f,1.0f,0.05f);
+
+    PointVertex vertex0{};
+    vertex0.position =traceCentre +glm::vec3(-markerSize, 0.0f, -markerSize);
+
+    vertex0.color = traceColor;
+    vertex0.normal = glm::vec3(0.0f, 1.0f, 0.0f);
+
+    PointVertex vertex1{};
+    vertex1.position =
+        traceCentre +
+        glm::vec3(markerSize, 0.0f, -markerSize);
+
+    vertex1.color = traceColor;
+    vertex1.normal = glm::vec3(0.0f, 1.0f, 0.0f);
+
+    PointVertex vertex2{};
+    vertex2.position =traceCentre +glm::vec3(0.0f, 0.0f, markerSize);
+
+    vertex2.color = traceColor;
+    vertex2.normal = glm::vec3(0.0f, 1.0f, 0.0f);
+
+    ballTraceVertices.push_back(vertex0);
+    ballTraceVertices.push_back(vertex1);
+    ballTraceVertices.push_back(vertex2);
+
+    lastTracePosition = ballPosition;
+    tracePositionInitialized = true;
+
+    updateBallTraceBuffer();
+}
+
+void Renderer::clearBallTrace()
+{
+    ballTraceVertices.clear();
+    tracePositionInitialized = false;
+}
+void Renderer::updateBallTraceBuffer()
+{
+    if (ballTraceVertices.empty())
+    {
+        return;
+    }
+
+    const VkDeviceSize dataSize =static_cast<VkDeviceSize>(ballTraceVertices.size() *sizeof(PointVertex));
+
+    void* mappedMemory = nullptr;
+
+    if (vkMapMemory(device, ballTraceVertexBufferMemory,0,dataSize, 0,&mappedMemory) != VK_SUCCESS)
+    {
+        throw std::runtime_error("Failed to map ball trace memory.");
+    }
+
+    std::memcpy(
+        mappedMemory,
+        ballTraceVertices.data(),static_cast<std::size_t>(dataSize));
+
+    vkUnmapMemory(device,ballTraceVertexBufferMemory);
+}
 void Renderer::calculateTriangleNeighbours()
 {
     struct EdgeOwner
@@ -1007,6 +1355,8 @@ bool Renderer::placeBallAtStartPosition()
 
     ballWasInsideFrictionArea =isInsideFrictionArea(ballPosition.x,ballPosition.z);
 
+    ballWasTouchingObstacle = false;
+    clearBallTrace();
     previousFrameTime = std::chrono::steady_clock::now();
     ballSimulationInitialized = true;
 
@@ -1173,7 +1523,7 @@ void Renderer::updateBallSimulation(float deltaTime)
     // Normal terrain has low resistance.
     // The orange region has much stronger resistance.
     const float frictionCoefficient =
-        insideFrictionArea ? 3.0f : 0.35f;
+        insideFrictionArea ? 1.5f : 0.35f;
 
     const float damping =
         std::exp(-frictionCoefficient * deltaTime);
@@ -1228,6 +1578,10 @@ void Renderer::updateBallSimulation(float deltaTime)
     //this keeps the bottom ofsphere on surface
     ballPosition.y =surfaceHeight + ballRadius;
 
+    resolveBallObstacleCollision();
+
+    //this records the final position after terrain and obstacle collision
+    updateBallTrace();
     updateBallVertexBuffer();
 }
 
@@ -1383,6 +1737,17 @@ void Renderer::cleanup()
         splineVertexBufferMemory = VK_NULL_HANDLE;
     }
 
+    if (ballTraceVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,ballTraceVertexBuffer,nullptr);
+        ballTraceVertexBuffer = VK_NULL_HANDLE;
+    }
+
+    if (ballTraceVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,ballTraceVertexBufferMemory,nullptr);
+        ballTraceVertexBufferMemory = VK_NULL_HANDLE;
+    }
     vkDestroyDevice(device, nullptr);
 
     if (enableValidationLayers)
@@ -2034,6 +2399,19 @@ void Renderer::recordCommandBuffer(
         0,
         0,
         0);
+    // Draw the yellow ball trace.
+    if (!ballTraceVertices.empty())
+    {
+        VkBuffer traceVertexBuffers[] =
+            {
+                ballTraceVertexBuffer
+            };
+
+        VkDeviceSize traceOffsets[] = {0};
+
+        vkCmdBindVertexBuffers(commandBuffer,0,1,traceVertexBuffers,traceOffsets);
+        vkCmdDraw(commandBuffer,static_cast<uint32_t>(ballTraceVertices.size()),1,0,0);
+    }
 
     //this draws the ball
     VkBuffer ballVertexBuffers[] = {ballVertexBuffer};

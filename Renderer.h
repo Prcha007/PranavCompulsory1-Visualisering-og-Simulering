@@ -147,6 +147,25 @@ private:
     bool frictionAreaInitialized = false;
     bool ballWasInsideFrictionArea = false;
 
+    //static cube obstacle
+    glm::vec3 obstaclePosition{0.0f};
+    glm::vec3 obstacleHalfSize{0.45f, 0.65f, 0.45f};
+
+    bool obstacleInitialized = false;
+    bool ballWasTouchingObstacle = false;
+
+    //visual trace of the ball's movement
+    std::vector<PointVertex> ballTraceVertices;
+
+    VkBuffer ballTraceVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory ballTraceVertexBufferMemory = VK_NULL_HANDLE;
+
+    uint32_t maximumTracePoints = 400;
+
+    glm::vec3 lastTracePosition{0.0f};
+    bool tracePositionInitialized = false;
+
+
     //biquadratic spline surface
     std::vector<glm::vec3> splineControlPoints;
 
@@ -191,6 +210,7 @@ private:
     void createCommandBuffers();
     void createSyncObjects();
 
+
     // Terrain and triangulation functions
     void loadPointCloud(const std::string& filename);
     void constructRegularTriangulation(uint32_t gridWidth, uint32_t gridDepth);
@@ -199,6 +219,12 @@ private:
 
     void initializeFrictionArea();
     bool isInsideFrictionArea(float x,float z) const;
+    void createStaticObstacle();
+    void resolveBallObstacleCollision();
+    void createBallTraceBuffer();
+    void updateBallTrace();
+    void updateBallTraceBuffer();
+    void clearBallTrace();
     void saveTriangulation(const std::string& filename);
     void createPointVertexBuffer();
     void createTriangleIndexBuffer();
