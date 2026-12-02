@@ -139,6 +139,14 @@ private:
     std::chrono::steady_clock::time_point previousFrameTime{};
     bool ballSimulationInitialized = false;
 
+    //high friction area in terrain XZ plane
+    glm::vec2 frictionAreaCenter{0.0f, 0.0f};
+
+    float frictionAreaHalfWidth = 2.0f;
+    float frictionAreaHalfDepth = 1.5f;
+    bool frictionAreaInitialized = false;
+    bool ballWasInsideFrictionArea = false;
+
     //biquadratic spline surface
     std::vector<glm::vec3> splineControlPoints;
 
@@ -188,6 +196,9 @@ private:
     void constructRegularTriangulation(uint32_t gridWidth, uint32_t gridDepth);
     void calculateTriangleNeighbours();
     void calculateTerrainVertexNormals();
+
+    void initializeFrictionArea();
+    bool isInsideFrictionArea(float x,float z) const;
     void saveTriangulation(const std::string& filename);
     void createPointVertexBuffer();
     void createTriangleIndexBuffer();

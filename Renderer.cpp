@@ -99,6 +99,9 @@ void Renderer::initVulkan()
     calculateTriangleNeighbours();
     calculateTerrainVertexNormals();
 
+    initializeFrictionArea();
+
+
     saveTriangulation(PATH + "las_terrain_triangulation.txt");
     createPointVertexBuffer();
     createTriangleIndexBuffer();
@@ -623,6 +626,72 @@ void Renderer::calculateTerrainVertexNormals()
         << pointVertices.size()<< " terrain vertices."<< endl;
 }
 
+void Renderer::initializeFrictionArea()
+{
+    if (terrainTriangles.empty() || pointVertices.empty())
+    {
+        return;
+    }
+
+    //use the same terrain region used for the initial ball position.
+    const uint32_t triangleIndex =
+        static_cast<uint32_t>(
+            terrainTriangles.size() / 4);
+
+    const TerrainTriangle& triangle =
+        terrainTriangles[triangleIndex];
+
+    const glm::vec3& a =
+        pointVertices[triangle.vertices[0]].position;
+
+    const glm::vec3& b =
+        pointVertices[triangle.vertices[1]].position;
+
+    const glm::vec3& c =
+        pointVertices[triangle.vertices[2]].position;
+
+    const glm::vec3 initialBallCentre =
+        (a + b + c) / 3.0f;
+
+    //this places the friction region in front of the ball
+    frictionAreaCenter = glm::vec2(
+        initialBallCentre.x + 2.5f,
+        initialBallCentre.z + 1.25f);
+
+    frictionAreaInitialized = true;
+
+    //marks the friction area orange
+    for (PointVertex& vertex : pointVertices)
+    {
+        if (isInsideFrictionArea(
+                vertex.position.x,
+                vertex.position.z))
+        {
+            vertex.color =
+                glm::vec3(1.0f, 0.35f, 0.05f);
+        }
+    }
+
+    mLogger
+        << "Friction area initialized."<< endl;
+}
+
+bool Renderer::isInsideFrictionArea(
+    float x,
+    float z) const
+{
+    if (!frictionAreaInitialized)
+    {
+        return false;
+    }
+
+    return
+        x >= frictionAreaCenter.x - frictionAreaHalfWidth &&
+        x <= frictionAreaCenter.x + frictionAreaHalfWidth &&
+        z >= frictionAreaCenter.y - frictionAreaHalfDepth &&
+        z <= frictionAreaCenter.y + frictionAreaHalfDepth;
+}
+
 void Renderer::calculateTriangleNeighbours()
 {
     struct EdgeOwner
@@ -936,6 +1005,8 @@ bool Renderer::placeBallAtStartPosition()
     ballVelocity = glm::vec3(0.8f, 0.0f, 0.4f);
     ballAcceleration = glm::vec3(0.0f);
 
+    ballWasInsideFrictionArea =isInsideFrictionArea(ballPosition.x,ballPosition.z);
+
     previousFrameTime = std::chrono::steady_clock::now();
     ballSimulationInitialized = true;
 
@@ -1091,12 +1162,41 @@ void Renderer::updateBallSimulation(float deltaTime)
         glm::dot(ballVelocity, triangleNormal) *
         triangleNormal;
 
-    //small damping representing rolling resistance
-    const float damping = std::exp(-0.35f * deltaTime);
+
+
+    const glm::vec3 previousValidPosition = ballPosition;
+
+    // Check whether the ball is inside the orange friction area
+    const bool insideFrictionArea =
+        isInsideFrictionArea(ballPosition.x,ballPosition.z);
+
+    // Normal terrain has low resistance.
+    // The orange region has much stronger resistance.
+    const float frictionCoefficient =
+        insideFrictionArea ? 3.0f : 0.35f;
+
+    const float damping =
+        std::exp(-frictionCoefficient * deltaTime);
 
     ballVelocity *= damping;
-    const glm::vec3 previousValidPosition = ballPosition;
-    ballPosition +=ballVelocity * deltaTime;
+    ballPosition += ballVelocity * deltaTime;
+
+    // Print a message only when the ball enters or leaves
+    if (insideFrictionArea &&
+        !ballWasInsideFrictionArea)
+    {
+        mLogger
+            << "Ball entered the high-friction area."<< endl;
+    }
+    else if (!insideFrictionArea &&
+             ballWasInsideFrictionArea)
+    {
+        mLogger
+            << "Ball left the high-friction area."<< endl;
+    }
+
+    ballWasInsideFrictionArea =
+        insideFrictionArea;
 
     //finds the triangle at the new position
     uint32_t newTriangle = 0;
