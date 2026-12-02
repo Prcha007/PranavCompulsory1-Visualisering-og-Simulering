@@ -24,6 +24,7 @@
 #include <cmath>
 #include <array>
 #include <limits>
+#include <QKeyEvent>
 
 #ifdef _WIN32			// Windows specific includes
 #define NOMINMAX		// Prevent Windows.h from defining min/max macros
@@ -875,32 +876,63 @@ void Renderer::initializeBallSimulation()
 {
     if (terrainTriangles.empty() || pointVertices.empty())
     {
-        throw std::runtime_error("Cannot initialize ball without terrain.");
+        throw std::runtime_error(
+            "Cannot initialize ball without terrain.");
     }
 
-    //selects an actual triangle from the LAS-derived terrain.
-    const uint32_t triangleIndex =
-        static_cast<uint32_t>(terrainTriangles.size() / 4);
+    // Select a valid LAS-terrain triangle only the first time.
+    if (!ballStartPositionInitialized)
+    {
+        const uint32_t triangleIndex =
+            static_cast<uint32_t>(
+                terrainTriangles.size() / 4);
 
-    const TerrainTriangle& triangle =
-        terrainTriangles[triangleIndex];
+        const TerrainTriangle& triangle =
+            terrainTriangles[triangleIndex];
 
-    const glm::vec3& a =
-        pointVertices[triangle.vertices[0]].position;
+        const glm::vec3& a =
+            pointVertices[triangle.vertices[0]].position;
 
-    const glm::vec3& b =
-        pointVertices[triangle.vertices[1]].position;
+        const glm::vec3& b =
+            pointVertices[triangle.vertices[1]].position;
 
-    const glm::vec3& c =
-        pointVertices[triangle.vertices[2]].position;
+        const glm::vec3& c =
+            pointVertices[triangle.vertices[2]].position;
 
-    //begins at the centre of the selected terrain triangle.
-    ballPosition = (a + b + c) / 3.0f;
-    ballPosition.y += ballRadius;
+        const glm::vec3 centre = (a + b + c) / 3.0f;
+
+        ballStartXZ = glm::vec2(centre.x, centre.z);
+        ballStartPositionInitialized = true;
+    }
+
+    if (!placeBallAtStartPosition())
+    {
+        throw std::runtime_error(
+            "The selected ball starting position is outside the terrain.");
+    }
+}
+
+bool Renderer::placeBallAtStartPosition()
+{
+    uint32_t triangleIndex = 0;
+    glm::vec3 barycentricCoordinates{0.0f};
+
+    //to find LAS terrain triangle underneath the chosen XZ position
+    if (!findTriangleAtPosition(ballStartXZ.x,ballStartXZ.y,triangleIndex,barycentricCoordinates))
+    {
+        mLogger
+            << "Selected ball position is outside the terrain."
+            << endl;
+
+        return false;
+    }
+
+    const float surfaceHeight =calculateSurfaceHeight(triangleIndex,barycentricCoordinates);
+    ballPosition = glm::vec3(ballStartXZ.x,surfaceHeight + ballRadius,ballStartXZ.y);
 
     ballTriangle = static_cast<int32_t>(triangleIndex);
 
-    //thisn gives the ball a small initial horizontal velocity.
+    // Give the ball an initial velocity after placement.
     ballVelocity = glm::vec3(0.8f, 0.0f, 0.4f);
     ballAcceleration = glm::vec3(0.0f);
 
@@ -910,8 +942,13 @@ void Renderer::initializeBallSimulation()
     updateBallVertexBuffer();
 
     mLogger
-        << "Ball placed on LAS-derived terrain."
+        << "Ball start position: X = "
+        << ballStartXZ.x
+        << ", Z = "
+        << ballStartXZ.y
         << endl;
+
+    return true;
 }
 
 
@@ -2696,8 +2733,54 @@ bool Renderer::event(QEvent *event)
 
 void Renderer::keyPressEvent(QKeyEvent *event)
 {
-    // Just sending the keypresses back to MainWindow to handle all in one place
-    mMainWindow->keyPressEvent(event);
+    glm::vec2 movement{0.0f};
+
+    switch (event->key())
+    {
+    case Qt::Key_W:
+        movement.y -= ballStartMoveStep;
+        break;
+
+    case Qt::Key_S:
+        movement.y += ballStartMoveStep;
+        break;
+
+    case Qt::Key_A:
+        movement.x -= ballStartMoveStep;
+        break;
+
+    case Qt::Key_D:
+        movement.x += ballStartMoveStep;
+        break;
+
+    case Qt::Key_E:
+        placeBallAtStartPosition();
+        event->accept();
+        requestUpdate();
+        return;
+
+    default:
+        // Preserve the existing MainWindow controls.
+        if (mMainWindow)
+        {
+            mMainWindow->keyPressEvent(event);
+        }
+        return;
+    }
+
+    const glm::vec2 previousStartPosition = ballStartXZ;
+
+    ballStartXZ += movement;
+
+    // Reject positions outside the triangulated LAS terrain.
+    if (!placeBallAtStartPosition())
+    {
+        ballStartXZ = previousStartPosition;
+        placeBallAtStartPosition();
+    }
+
+    event->accept();
+    requestUpdate();
 }
 
 void Renderer::setMainWindow(MainWindow *mainWindowIn)

@@ -128,6 +128,11 @@ private:
     glm::vec3 ballVelocity{0.0f};
     glm::vec3 ballAcceleration{0.0f};
 
+    //here we havee user editable starting position in the XZ terrain plane
+    glm::vec2 ballStartXZ{0.0f, 0.0f};
+    bool ballStartPositionInitialized = false;
+    float ballStartMoveStep = 0.5f;
+
     float ballRadius = 0.30f;
     int32_t ballTriangle = -1;
 
@@ -198,6 +203,7 @@ private:
 
     //newton law simulation
     void initializeBallSimulation();
+    bool placeBallAtStartPosition();
     void updateBallSimulation(float deltaTime);
 
     //for biquadratic spline surface
