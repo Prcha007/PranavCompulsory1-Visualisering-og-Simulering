@@ -2158,7 +2158,7 @@ void Renderer::cleanup()
     }
 
     vkDestroyDevice(device, nullptr);
-    vkDestroyDevice(device, nullptr);
+
 
     if (enableValidationLayers)
         DestroyDebugUtilsMessengerEXT(instance, debugMessenger, nullptr);
@@ -2984,6 +2984,8 @@ void Renderer::drawFrame()
     } else if (result != VK_SUCCESS) {
         throw std::runtime_error("failed to present swap chain image!");
     }
+
+    vkQueueWaitIdle(presentQueue);
 
     currentFrame = (currentFrame + 1) % MAX_FRAMES_IN_FLIGHT;
 }
