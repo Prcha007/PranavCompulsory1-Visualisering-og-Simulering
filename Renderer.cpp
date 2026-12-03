@@ -115,9 +115,12 @@ void Renderer::initVulkan()
 
     createBallMesh(12, 20);
     createBallBuffers();
+    createSecondBallBuffer();
     createBallTraceBuffer();
+    createSecondBallTraceBuffer();
 
     initializeBallSimulation();
+    initializeSecondBallSimulation();
 
     createImageViews();
     createRenderPass();
@@ -1040,6 +1043,119 @@ void Renderer::updateBallTraceBuffer()
 
     vkUnmapMemory(device,ballTraceVertexBufferMemory);
 }
+
+void Renderer::createSecondBallTraceBuffer()
+{
+    //every trace marker contains three vertices
+    const VkDeviceSize bufferSize =static_cast<VkDeviceSize>(maximumTracePoints *3 *sizeof(PointVertex));
+
+    createBuffer(
+        bufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        secondBallTraceVertexBuffer,
+        secondBallTraceVertexBufferMemory);
+
+    mLogger<< "Second ball trace buffer created."<< endl;
+}
+
+void Renderer::updateSecondBallTrace()
+{
+    const float minimumDistance = 0.08f;
+
+    if (secondBallTracePositionInitialized)
+    {
+        const float distance =
+            glm::length(
+                secondBallPosition -
+                lastSecondBallTracePosition);
+
+        if (distance < minimumDistance)
+        {
+            return;
+        }
+    }
+
+    //this removes the oldest marker when the buffer is full
+    if (secondBallTraceVertices.size() / 3 >=
+        maximumTracePoints)
+    {
+        secondBallTraceVertices.erase(
+            secondBallTraceVertices.begin(),
+            secondBallTraceVertices.begin() + 3);
+    }
+
+    //place the trace slightly above the terrain
+    const glm::vec3 traceCentre(
+        secondBallPosition.x,
+        secondBallPosition.y -
+            secondBallRadius + 0.04f,
+        secondBallPosition.z);
+
+    const float markerSize = 0.11f;
+
+    //cyan color distinguishes this trace from the yellow first trace
+    const glm::vec3 traceColor(0.05f,1.0f,1.0f);
+
+    PointVertex vertex0{};
+    vertex0.position =traceCentre +glm::vec3(-markerSize, 0.0f,-markerSize);
+
+    vertex0.color = traceColor;
+    vertex0.normal =glm::vec3(0.0f, 1.0f, 0.0f);
+
+    PointVertex vertex1{};
+    vertex1.position =traceCentre +glm::vec3(markerSize,0.0f, -markerSize);
+
+    vertex1.color = traceColor;
+    vertex1.normal =glm::vec3(0.0f, 1.0f, 0.0f);
+
+    PointVertex vertex2{};
+    vertex2.position =traceCentre +glm::vec3(0.0f,0.0f,markerSize);
+    vertex2.color = traceColor;
+    vertex2.normal =glm::vec3(0.0f, 1.0f, 0.0f);
+
+    secondBallTraceVertices.push_back(vertex0);
+    secondBallTraceVertices.push_back(vertex1);
+    secondBallTraceVertices.push_back(vertex2);
+
+    lastSecondBallTracePosition = secondBallPosition;
+
+    secondBallTracePositionInitialized = true;
+
+    updateSecondBallTraceBuffer();
+}
+
+void Renderer::updateSecondBallTraceBuffer()
+{
+    if (secondBallTraceVertices.empty())
+    {
+        return;
+    }
+
+    const VkDeviceSize dataSize =
+        static_cast<VkDeviceSize>(
+            secondBallTraceVertices.size() *
+            sizeof(PointVertex));
+
+    void* mappedMemory = nullptr;
+
+    if (vkMapMemory(device,secondBallTraceVertexBufferMemory,0,dataSize,0,&mappedMemory) != VK_SUCCESS)
+    {
+        throw std::runtime_error("Failed to map second ball trace memory.");
+    }
+
+    std::memcpy(mappedMemory,secondBallTraceVertices.data(),static_cast<std::size_t>(dataSize));
+
+    vkUnmapMemory(device, secondBallTraceVertexBufferMemory);
+}
+
+void Renderer::clearSecondBallTrace()
+{
+    secondBallTraceVertices.clear();
+    secondBallTracePositionInitialized =false;
+}
+
 void Renderer::calculateTriangleNeighbours()
 {
     struct EdgeOwner
@@ -1289,6 +1405,61 @@ void Renderer::updateBallVertexBuffer()
     vkUnmapMemory(device, ballVertexBufferMemory);
 }
 
+void Renderer::createSecondBallBuffer()
+{
+    if (ballLocalVertices.empty())
+    {
+        throw std::runtime_error(
+            "Cannot create second ball buffer because ball geometry is empty.");
+    }
+
+    secondBallWorldVertices = ballLocalVertices;
+
+    const VkDeviceSize vertexBufferSize =
+        sizeof(PointVertex) * secondBallWorldVertices.size();
+
+    createBuffer(
+        vertexBufferSize,
+        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+            VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        secondBallVertexBuffer,
+        secondBallVertexBufferMemory);
+
+    updateSecondBallVertexBuffer();
+}
+
+void Renderer::updateSecondBallVertexBuffer()
+{
+    if (secondBallVertexBufferMemory == VK_NULL_HANDLE)
+    {
+        return;
+    }
+
+    secondBallWorldVertices = ballLocalVertices;
+
+    for (PointVertex& vertex : secondBallWorldVertices)
+    {
+        vertex.position += secondBallPosition;
+
+        // Blue-green color distinguishes the second ball.
+        vertex.color = glm::vec3(0.10f,0.75f,0.35f);
+    }
+
+    const VkDeviceSize bufferSize =sizeof(PointVertex) * secondBallWorldVertices.size();
+
+    void* vertexData = nullptr;
+
+    if (vkMapMemory(device,secondBallVertexBufferMemory,0,bufferSize,0,&vertexData) != VK_SUCCESS)
+    {
+        throw std::runtime_error("Failed to map second ball vertex buffer memory.");
+    }
+
+    std::memcpy(vertexData,secondBallWorldVertices.data(),static_cast<std::size_t>(bufferSize));
+
+    vkUnmapMemory(device, secondBallVertexBufferMemory);
+}
+
 void Renderer::initializeBallSimulation()
 {
     if (terrainTriangles.empty() || pointVertices.empty())
@@ -1328,6 +1499,59 @@ void Renderer::initializeBallSimulation()
             "The selected ball starting position is outside the terrain.");
     }
 }
+void Renderer::initializeSecondBallSimulation()
+{
+
+    if (terrainTriangles.empty() ||
+        pointVertices.empty())
+    {
+        throw std::runtime_error(
+            "Cannot initialize second ball without terrain.");
+    }
+
+    updateBallTrace();
+
+    //horizontal direction in which the first ball is moving
+    glm::vec3 movementDirection(ballVelocity.x,0.0f,ballVelocity.z);
+
+    if (glm::length(movementDirection) < 0.0001f)
+    {
+        movementDirection =glm::vec3(1.0f, 0.0f, 0.0f);
+    }
+
+    movementDirection =glm::normalize(movementDirection);
+
+    // Place the second ball ahead of the first ball.
+    const glm::vec3 desiredPosition =ballPosition +movementDirection * 2.5f;
+
+    uint32_t triangleIndex = 0;
+    glm::vec3 barycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            desiredPosition.x,
+            desiredPosition.z,
+            triangleIndex,
+            barycentricCoordinates))
+    {
+        throw std::runtime_error("Could not place second ball on terrain.");
+    }
+
+    const float surfaceHeight =calculateSurfaceHeight(triangleIndex,barycentricCoordinates);
+
+    secondBallPosition = glm::vec3(desiredPosition.x,surfaceHeight + secondBallRadius,desiredPosition.z);
+
+    secondBallTriangle =static_cast<int32_t>(triangleIndex);
+
+    //the second ball travels toward the first ball
+    secondBallVelocity =-movementDirection * 0.8f;
+
+    secondBallAcceleration =glm::vec3(0.0f);
+
+    updateSecondBallVertexBuffer();
+
+    mLogger<< "Second ball placed on LAS-derived terrain."<< endl;
+}
+
 
 bool Renderer::placeBallAtStartPosition()
 {
@@ -1581,10 +1805,154 @@ void Renderer::updateBallSimulation(float deltaTime)
     resolveBallObstacleCollision();
 
     //this records the final position after terrain and obstacle collision
-    updateBallTrace();
+
     updateBallVertexBuffer();
 }
 
+void Renderer::updateSecondBallSimulation(
+    float deltaTime)
+{
+    if (!ballSimulationInitialized ||
+        deltaTime <= 0.0f)
+    {
+        return;
+    }
+
+    uint32_t currentTriangle = 0;
+    glm::vec3 currentBarycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            secondBallPosition.x,
+            secondBallPosition.z,
+            currentTriangle,
+            currentBarycentricCoordinates))
+    {
+        initializeSecondBallSimulation();
+        return;
+    }
+
+    secondBallTriangle =
+        static_cast<int32_t>(currentTriangle);
+
+    const glm::vec3 triangleNormal =
+        calculateTriangleNormal(currentTriangle);
+
+    const glm::vec3 gravity(0.0f,-9.81f,0.0f);
+
+    //this projects gravity onto the terrain surface.
+    secondBallAcceleration =
+        gravity -glm::dot(gravity, triangleNormal) *triangleNormal;
+
+    //semi implicit euler integration
+    secondBallVelocity +=
+        secondBallAcceleration * deltaTime;
+
+    //this keeps velocity tangent to current triangle
+    secondBallVelocity -=
+        glm::dot(
+            secondBallVelocity,
+            triangleNormal) *
+        triangleNormal;
+
+    const glm::vec3 previousValidPosition =secondBallPosition;
+    const bool insideFrictionArea =isInsideFrictionArea(secondBallPosition.x,secondBallPosition.z);
+    const float frictionCoefficient =insideFrictionArea ? 1.5f : 0.35f;
+    const float damping =std::exp(-frictionCoefficient * deltaTime);
+
+    secondBallVelocity *= damping;
+
+    secondBallPosition +=secondBallVelocity * deltaTime;
+
+    uint32_t newTriangle = 0;
+    glm::vec3 newBarycentricCoordinates{0.0f};
+
+    if (!findTriangleAtPosition(
+            secondBallPosition.x,
+            secondBallPosition.z,
+            newTriangle,
+            newBarycentricCoordinates))
+    {
+        secondBallPosition =previousValidPosition;
+
+        secondBallVelocity.x *= -0.7f;
+        secondBallVelocity.z *= -0.7f;
+
+        updateSecondBallVertexBuffer();
+        return;
+    }
+
+    secondBallTriangle =static_cast<int32_t>(newTriangle);
+
+    const float surfaceHeight =calculateSurfaceHeight(newTriangle,newBarycentricCoordinates);
+    secondBallPosition.y =surfaceHeight + secondBallRadius;
+    updateSecondBallVertexBuffer();
+}
+
+void Renderer::resolveBallToBallCollision()
+{
+    glm::vec3 collisionVector =secondBallPosition - ballPosition;
+    float distance = glm::length(collisionVector);
+    const float minimumDistance =ballRadius + secondBallRadius;
+
+    if (distance >= minimumDistance)
+    {
+        return;
+    }
+
+    glm::vec3 collisionNormal;
+
+    if (distance > 0.0001f)
+    {
+        collisionNormal =
+            collisionVector / distance;
+    }
+    else
+    {
+        //fallback when both centres are at the same position
+        collisionNormal =
+            glm::vec3(1.0f, 0.0f, 0.0f);
+
+        distance = 0.0f;
+    }
+
+    //separates overlapping balls equally
+    const float penetration =
+        minimumDistance - distance;
+
+    const glm::vec3 positionCorrection =
+        collisionNormal *
+        (penetration * 0.5f);
+
+    ballPosition -= positionCorrection;
+    secondBallPosition += positionCorrection;
+
+    const glm::vec3 relativeVelocity =secondBallVelocity - ballVelocity;
+    const float velocityAlongNormal =glm::dot(relativeVelocity,collisionNormal);
+
+    if (velocityAlongNormal < 0.0f)
+    {
+        //both balls have equal mass
+        // 0.9 gives a nearly elastic collision
+        const float restitution = 0.9f;
+        const float inverseMassBall1 = 1.0f;
+        const float inverseMassBall2 = 1.0f;
+
+        const float impulseMagnitude =
+            -(1.0f + restitution) *
+            velocityAlongNormal /
+            (inverseMassBall1 + inverseMassBall2);
+
+        const glm::vec3 impulse =impulseMagnitude *collisionNormal;
+
+        ballVelocity -=inverseMassBall1 * impulse;
+        secondBallVelocity +=inverseMassBall2 * impulse;
+
+        mLogger<< "Collision between the two balls."<< endl;
+    }
+
+    updateBallVertexBuffer();
+    updateSecondBallVertexBuffer();
+}
 
 void Renderer::createBuffer(
     VkDeviceSize size,
@@ -1725,6 +2093,17 @@ void Renderer::cleanup()
         splineIndexBufferMemory = VK_NULL_HANDLE;
     }
 
+    if (secondBallVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,secondBallVertexBuffer,nullptr);
+        secondBallVertexBuffer =VK_NULL_HANDLE;
+    }
+
+    if (secondBallVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,secondBallVertexBufferMemory,nullptr);
+        secondBallVertexBufferMemory =VK_NULL_HANDLE;
+    }
     if (splineVertexBuffer != VK_NULL_HANDLE)
     {
         vkDestroyBuffer(device,splineVertexBuffer,nullptr);
@@ -1748,6 +2127,37 @@ void Renderer::cleanup()
         vkFreeMemory(device,ballTraceVertexBufferMemory,nullptr);
         ballTraceVertexBufferMemory = VK_NULL_HANDLE;
     }
+
+    if (ballTraceVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,ballTraceVertexBuffer,nullptr);
+
+        ballTraceVertexBuffer =VK_NULL_HANDLE;
+    }
+
+    if (ballTraceVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,ballTraceVertexBufferMemory,nullptr);
+
+        ballTraceVertexBufferMemory =VK_NULL_HANDLE;
+    }
+
+    //clean up the second ball's cyan trace buffer
+    if (secondBallTraceVertexBuffer != VK_NULL_HANDLE)
+    {
+        vkDestroyBuffer(device,secondBallTraceVertexBuffer,nullptr);
+
+        secondBallTraceVertexBuffer =VK_NULL_HANDLE;
+    }
+
+    if (secondBallTraceVertexBufferMemory != VK_NULL_HANDLE)
+    {
+        vkFreeMemory(device,secondBallTraceVertexBufferMemory,nullptr);
+
+        secondBallTraceVertexBufferMemory =VK_NULL_HANDLE;
+    }
+
+    vkDestroyDevice(device, nullptr);
     vkDestroyDevice(device, nullptr);
 
     if (enableValidationLayers)
@@ -2399,7 +2809,7 @@ void Renderer::recordCommandBuffer(
         0,
         0,
         0);
-    // Draw the yellow ball trace.
+    //draw the yellow ball trace
     if (!ballTraceVertices.empty())
     {
         VkBuffer traceVertexBuffers[] =
@@ -2413,6 +2823,15 @@ void Renderer::recordCommandBuffer(
         vkCmdDraw(commandBuffer,static_cast<uint32_t>(ballTraceVertices.size()),1,0,0);
     }
 
+    //this draws the cyan trace of the second ball
+    if (!secondBallTraceVertices.empty())
+    {
+        VkBuffer secondTraceVertexBuffers[] ={secondBallTraceVertexBuffer};
+        VkDeviceSize secondTraceOffsets[] ={0};
+
+        vkCmdBindVertexBuffers(commandBuffer,0,1,secondTraceVertexBuffers,secondTraceOffsets);
+        vkCmdDraw(commandBuffer,static_cast<uint32_t>(secondBallTraceVertices.size()),1,0,0);
+    }
     //this draws the ball
     VkBuffer ballVertexBuffers[] = {ballVertexBuffer};
     VkDeviceSize ballOffsets[] = {0};
@@ -2427,6 +2846,14 @@ void Renderer::recordCommandBuffer(
         0,
         0,
         0);
+
+    //this draws the second ball using the same sphere index buffer
+    VkBuffer secondBallVertexBuffers[] ={secondBallVertexBuffer};
+    VkDeviceSize secondBallOffsets[] = {0};
+
+    vkCmdBindVertexBuffers(commandBuffer,0,1,secondBallVertexBuffers,secondBallOffsets);
+    vkCmdBindIndexBuffer(commandBuffer,ballIndexBuffer,0,VK_INDEX_TYPE_UINT32);
+    vkCmdDrawIndexed(commandBuffer,static_cast<uint32_t>(ballIndices.size()),1,0,0,0);
 
 
     //this draws the biquadratic spline surface
@@ -2507,6 +2934,12 @@ void Renderer::drawFrame()
     }
 
     updateBallSimulation(deltaTime);
+    updateSecondBallSimulation(deltaTime);
+    resolveBallToBallCollision();
+
+    //this records the final positions after every collision
+    updateBallTrace();
+    updateSecondBallTrace();
 
     uint32_t imageIndex;
     VkResult result = vkAcquireNextImageKHR(device, swapChain, UINT64_MAX, imageAvailableSemaphores[currentFrame], VK_NULL_HANDLE, &imageIndex);

@@ -136,6 +136,19 @@ private:
     float ballRadius = 0.30f;
     int32_t ballTriangle = -1;
 
+    //second ball used for ballto ball collision
+    std::vector<PointVertex> secondBallWorldVertices;
+
+    VkBuffer secondBallVertexBuffer = VK_NULL_HANDLE;
+    VkDeviceMemory secondBallVertexBufferMemory = VK_NULL_HANDLE;
+
+    glm::vec3 secondBallPosition{0.0f};
+    glm::vec3 secondBallVelocity{0.0f};
+    glm::vec3 secondBallAcceleration{0.0f};
+
+    float secondBallRadius = 0.30f;
+    int32_t secondBallTriangle = -1;
+
     std::chrono::steady_clock::time_point previousFrameTime{};
     bool ballSimulationInitialized = false;
 
@@ -164,6 +177,15 @@ private:
 
     glm::vec3 lastTracePosition{0.0f};
     bool tracePositionInitialized = false;
+
+    //trace showing the path of the second ball
+    std::vector<PointVertex> secondBallTraceVertices;
+
+    VkBuffer secondBallTraceVertexBuffer =VK_NULL_HANDLE;
+    VkDeviceMemory secondBallTraceVertexBufferMemory =VK_NULL_HANDLE;
+    glm::vec3 lastSecondBallTracePosition{0.0f};
+
+    bool secondBallTracePositionInitialized =false;
 
 
     //biquadratic spline surface
@@ -229,6 +251,11 @@ private:
     void createPointVertexBuffer();
     void createTriangleIndexBuffer();
 
+    void createSecondBallTraceBuffer();
+    void updateSecondBallTrace();
+    void updateSecondBallTraceBuffer();
+    void clearSecondBallTrace();
+
     //simulation surface
     void createSimulationSurface(uint32_t gridWidth,uint32_t gridDepth,float surfaceSize);
 
@@ -242,6 +269,12 @@ private:
     void initializeBallSimulation();
     bool placeBallAtStartPosition();
     void updateBallSimulation(float deltaTime);
+
+    void initializeSecondBallSimulation();
+    void updateSecondBallSimulation(float deltaTime);
+    void createSecondBallBuffer();
+    void updateSecondBallVertexBuffer();
+    void resolveBallToBallCollision();
 
     //for biquadratic spline surface
     void initializeSplineControlPoints();
