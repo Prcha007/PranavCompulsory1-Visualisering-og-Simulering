@@ -213,6 +213,9 @@ private:
     uint32_t splineSamplesU = 31;
     uint32_t splineSamplesV = 31;
 
+    //we can press B to show or hide the pink B spline surface
+    bool showSplineSurface = false;
+
     // Logger
     class Logger& mLogger;
     LineEnd endl;

@@ -2856,40 +2856,27 @@ void Renderer::recordCommandBuffer(
     vkCmdDrawIndexed(commandBuffer,static_cast<uint32_t>(ballIndices.size()),1,0,0,0);
 
 
-    //this draws the biquadratic spline surface
-    /*VkBuffer splineVertexBuffers[] = {splineVertexBuffer};
+    //this draws the B-spline only when it is enabled with the B key.
+    if (showSplineSurface)
+    {
+        VkBuffer splineVertexBuffers[] ={splineVertexBuffer};
 
-    VkDeviceSize splineOffsets[] = {0};
+        VkDeviceSize splineOffsets[] ={0};
+        vkCmdBindVertexBuffers(commandBuffer,0,1,splineVertexBuffers,splineOffsets);
+        vkCmdBindIndexBuffer(commandBuffer,splineIndexBuffer,0,VK_INDEX_TYPE_UINT32);
 
-    vkCmdBindVertexBuffers(
-        commandBuffer,
-        0,
-        1,
-        splineVertexBuffers,
-        splineOffsets);
+        vkCmdDrawIndexed(commandBuffer,static_cast<uint32_t>(splineIndices.size()),1,0,0,0);
+    }
 
-    vkCmdBindIndexBuffer(
-        commandBuffer,
-        splineIndexBuffer,
-        0,
-        VK_INDEX_TYPE_UINT32);
-
-    vkCmdDrawIndexed(
-        commandBuffer,
-        static_cast<uint32_t>(splineIndices.size()),
-        1,
-        0,
-        0,
-        0);
-
-*/
 
     vkCmdEndRenderPass(commandBuffer);
 
     if (vkEndCommandBuffer(commandBuffer) != VK_SUCCESS)
+        {
         throw std::runtime_error("failed to record command buffer!");
     // else
     // LOG("recorded command buffer!"); //spams the log
+}
 }
 
 void Renderer::createSyncObjects()
@@ -3663,6 +3650,15 @@ void Renderer::keyPressEvent(QKeyEvent *event)
     case Qt::Key_D:
         movement.x += ballStartMoveStep;
         break;
+
+    case Qt::Key_B:
+        showSplineSurface = !showSplineSurface;
+
+        mLogger<< (showSplineSurface ? "B-spline surface shown.": "B-spline surface hidden.")<< endl;
+
+        event->accept();
+        requestUpdate();
+        return;
 
     case Qt::Key_E:
         placeBallAtStartPosition();
